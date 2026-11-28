@@ -1,0 +1,22 @@
+# Drill 01-vllm-pod-delete
+# Hypothesis: Killing model-server pods causes brief 5xx; readiness probes and the interceptor queue keep the error ratio under the fast-burn threshold.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: drill-01-vllm-pod-delete
+  namespace: llm
+spec:
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  appinfo:
+    appns: llm
+    applabel: app.kubernetes.io/name=vllm
+    appkind: deployment
+  experiments:
+    - name: pod-delete
+      spec:
+        components:
+          env:
+            - { name: TOTAL_CHAOS_DURATION, value: "120" }
+            - { name: CHAOS_INTERVAL, value: "30" }
+            - { name: FORCE, value: "true" }

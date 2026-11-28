@@ -1,0 +1,90 @@
+# Always-on, CPU-only front door. It is where the SLIs are measured.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inference-api
+  labels:
+    {{- include "llm.labels" . | nindent 4 }}
+    app.kubernetes.io/name: inference-api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: inference-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: inference-api }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app.kubernetes.io/name: inference-api }
+      containers:
+        - name: api
+          image: "{{ .Values.api.image.repository }}:{{ .Values.api.image.tag }}"
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: UPSTREAM_URL
+              value: http://keda-add-ons-http-interceptor-proxy.keda:8080
+            - name: UPSTREAM_HOST
+              value: vllm.{{ .Release.Namespace }}.svc.cluster.local
+            - name: MODEL
+              value: {{ .Values.model.name | quote }}
+            - name: UPSTREAM_TIMEOUT_SECONDS
+              value: {{ .Values.api.upstreamTimeoutSeconds | quote }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inference-api
+  labels:
+    {{- include "llm.labels" . | nindent 4 }}
+    app.kubernetes.io/name: inference-api
+spec:
+  selector: { app.kubernetes.io/name: inference-api }
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: inference-api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: inference-api }
+{{- if .Values.route.enabled }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: inference-api
+spec:
+  parentRefs:
+    - name: {{ .Values.route.gatewayName }}
+      namespace: {{ .Values.route.gatewayNamespace }}
+      sectionName: https
+  hostnames: [{{ .Values.route.hostname | quote }}]
+  rules:
+    - backendRefs:
+        - name: inference-api
+          port: 80
+{{- end }}

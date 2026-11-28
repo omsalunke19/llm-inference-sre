@@ -1,0 +1,45 @@
+# promtool unit tests for the SLO alerts. CI renders the chart, extracts the rules to rules.yaml,
+# then runs: promtool test rules tests/slo_alerts_test.yaml
+rule_files:
+  - ../rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 10% of requests fail for 70 minutes: well over the 14.4x burn threshold (7.2%), so the page fires.
+  - interval: 1m
+    input_series:
+      - series: 'llm_requests_total{code="200",stream="false"}'
+        values: '0+90x120'
+      - series: 'llm_requests_total{code="503",stream="false"}'
+        values: '0+10x120'
+      - series: 'up{service="inference-api"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LLMAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: availability
+            exp_annotations:
+              summary: "Inference errors are burning the 99.5% availability budget 14x too fast"
+              description: "More than 7.2% of requests failed over both the last hour and the last 5 minutes."
+              runbook_url: https://github.com/omsalunke19/llm-inference-sre/blob/main/docs/runbooks/llm-availability-burn.md
+
+  # 0.1% of requests fail: inside the 0.5% budget, so nothing pages.
+  - interval: 1m
+    input_series:
+      - series: 'llm_requests_total{code="200",stream="false"}'
+        values: '0+999x120'
+      - series: 'llm_requests_total{code="503",stream="false"}'
+        values: '0+1x120'
+      - series: 'up{service="inference-api"}'
+        values: '1x120'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: LLMAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LLMInferenceApiDown
+        exp_alerts: []

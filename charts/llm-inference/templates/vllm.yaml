@@ -1,0 +1,95 @@
+# Model server. Starts at 0 replicas; the KEDA HTTP add-on scales it when requests arrive.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vllm
+  labels:
+    {{- include "llm.labels" . | nindent 4 }}
+    app.kubernetes.io/name: vllm
+spec:
+  replicas: {{ .Values.scaling.minReplicas }}
+  selector:
+    matchLabels: { app.kubernetes.io/name: vllm }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: vllm }
+    spec:
+      nodeSelector:
+        workload: gpu
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: vllm
+          image: {{ .Values.vllm.image }}
+          args:
+            - --model={{ .Values.model.name }}
+            - --port={{ .Values.vllm.port }}
+            - --max-model-len={{ .Values.model.maxModelLen }}
+            - --gpu-memory-utilization={{ .Values.model.gpuMemoryUtilization }}
+            - --disable-log-requests
+          ports:
+            - name: http
+              containerPort: {{ .Values.vllm.port }}
+          env:
+            - name: HF_HOME
+              value: /models
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            failureThreshold: {{ .Values.vllm.startupProbe.failureThreshold }}
+            periodSeconds: {{ .Values.vllm.startupProbe.periodSeconds }}
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 15
+            failureThreshold: 4
+          resources: {{- toYaml .Values.vllm.resources | nindent 12 }}
+          volumeMounts:
+            - { name: models, mountPath: /models }
+            - { name: shm, mountPath: /dev/shm }
+      volumes:
+        - name: models
+          emptyDir: { sizeLimit: 30Gi }
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 2Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm
+  labels:
+    {{- include "llm.labels" . | nindent 4 }}
+    app.kubernetes.io/name: vllm
+spec:
+  selector: { app.kubernetes.io/name: vllm }
+  ports:
+    - name: http
+      port: {{ .Values.vllm.port }}
+      targetPort: http
+---
+# Scale-from-zero: the interceptor queues requests, scales vLLM, then forwards them.
+apiVersion: http.keda.sh/v1alpha1
+kind: HTTPScaledObject
+metadata:
+  name: vllm
+  labels: {{- include "llm.labels" . | nindent 4 }}
+spec:
+  hosts:
+    - vllm.{{ .Release.Namespace }}.svc.cluster.local
+  scaleTargetRef:
+    name: vllm
+    kind: Deployment
+    apiVersion: apps/v1
+    service: vllm
+    port: {{ .Values.vllm.port }}
+  replicas:
+    min: {{ .Values.scaling.minReplicas }}
+    max: {{ .Values.scaling.maxReplicas }}
+  scalingMetric:
+    concurrency:
+      targetValue: {{ .Values.scaling.targetConcurrency }}
+  scaledownPeriod: {{ .Values.scaling.scaledownPeriodSeconds }}

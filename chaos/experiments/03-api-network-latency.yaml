@@ -1,0 +1,23 @@
+# Drill 03-api-network-latency
+# Hypothesis: Adding 2.5 s of network latency to inference-api pushes TTFT past the 2 s threshold; LLMLatencyFastBurn pages within about 5 minutes.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: drill-03-api-network-latency
+  namespace: llm
+spec:
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  appinfo:
+    appns: llm
+    applabel: app.kubernetes.io/name=inference-api
+    appkind: deployment
+  experiments:
+    - name: pod-network-latency
+      spec:
+        components:
+          env:
+            - { name: TOTAL_CHAOS_DURATION, value: "300" }
+            - { name: NETWORK_LATENCY, value: "2500" }
+            - { name: CONTAINER_RUNTIME, value: containerd }
+            - { name: SOCKET_PATH, value: /run/containerd/containerd.sock }

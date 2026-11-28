@@ -1,0 +1,21 @@
+# Drill 02-gpu-node-drain
+# Hypothesis: Losing the only GPU node triggers a cold start (new Spot node + model load). Requests queue in the interceptor instead of failing; TTFT spikes and the latency alert fires.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: drill-02-gpu-node-drain
+  namespace: llm
+spec:
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  appinfo:
+    appns: llm
+    applabel: app.kubernetes.io/name=vllm
+    appkind: deployment
+  experiments:
+    - name: node-drain
+      spec:
+        components:
+          env:
+            - { name: TOTAL_CHAOS_DURATION, value: "180" }
+            - { name: TARGET_NODE, value: "" }   # set to the GPU node name before running

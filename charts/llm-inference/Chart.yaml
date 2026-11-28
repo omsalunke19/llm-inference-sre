@@ -1,0 +1,6 @@
+apiVersion: v2
+name: llm-inference
+description: vLLM on GPU nodes that scale to zero, fronted by an always-on inference API with SLO alerting
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
