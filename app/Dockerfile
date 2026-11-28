@@ -5,7 +5,13 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-RUN useradd --uid 10001 --create-home app
+# Patch OS packages, then drop pip/setuptools: the runtime never installs anything,
+# and their vendored libraries are the most common source of image CVEs.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/* \
+ && python -m pip uninstall -y pip setuptools wheel 2>/dev/null || true \
+ && useradd --uid 10001 --create-home app
 COPY --from=build /install /usr/local
 WORKDIR /app
 COPY main.py .
