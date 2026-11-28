@@ -1,0 +1,21 @@
+# Drill 04-api-cpu-hog
+# Hypothesis: CPU starvation in the gateway raises latency but not errors, because the API is I/O-bound and has 2 replicas.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: drill-04-api-cpu-hog
+  namespace: llm
+spec:
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  appinfo:
+    appns: llm
+    applabel: app.kubernetes.io/name=inference-api
+    appkind: deployment
+  experiments:
+    - name: pod-cpu-hog
+      spec:
+        components:
+          env:
+            - { name: TOTAL_CHAOS_DURATION, value: "300" }
+            - { name: CPU_CORES, value: "1" }

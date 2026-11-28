@@ -1,0 +1,100 @@
+{{- $avail := .Values.slo.availabilityTarget -}}
+{{- $lat := .Values.slo.latencyTarget -}}
+{{- $availBudget := printf "%.4f" (subf 1 $avail) -}}
+{{- $latBudget := printf "%.4f" (subf 1 $lat) -}}
+{{- $le := printf "%.1f" (float64 .Values.slo.ttftThresholdSeconds) -}}
+{{- $rb := "https://github.com/omsalunke19/llm-inference-sre/blob/main/docs/runbooks" -}}
+# SLOs, measured at inference-api:
+#   availability: {{ $avail }} of requests return non-5xx       (error budget {{ $availBudget }})
+#   latency:      {{ $lat }} of requests get a first token <= {{ .Values.slo.ttftThresholdSeconds }}s (budget {{ $latBudget }})
+# Alerts use multi-window, multi-burn-rate rules (Google SRE workbook, ch. 5):
+#   page   when the 1h AND 5m burn rates exceed 14.4x (2% of a 30-day budget spent in an hour)
+#   ticket when the 6h AND 30m burn rates exceed 6x   (5% of the budget spent in six hours)
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: llm-slo
+  labels: {{- include "llm.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: llm-slo.recording
+      interval: 30s
+      rules:
+      {{- range $w := list "5m" "30m" "1h" "6h" "30d" }}
+        - record: llm:availability_errors:ratio_rate{{ $w }}
+          expr: |
+            sum(rate(llm_requests_total{code=~"5.."}[{{ $w }}]))
+            /
+            clamp_min(sum(rate(llm_requests_total[{{ $w }}])), 1e-9)
+        - record: llm:ttft_slow:ratio_rate{{ $w }}
+          expr: |
+            1 - (
+              sum(rate(llm_time_to_first_token_seconds_bucket{le="{{ $le }}"}[{{ $w }}]))
+              /
+              clamp_min(sum(rate(llm_time_to_first_token_seconds_count[{{ $w }}])), 1e-9)
+            )
+      {{- end }}
+        - record: llm:availability:error_budget_remaining
+          expr: 1 - (llm:availability_errors:ratio_rate30d / {{ $availBudget }})
+        - record: llm:latency:error_budget_remaining
+          expr: 1 - (llm:ttft_slow:ratio_rate30d / {{ $latBudget }})
+        - record: llm:ttft_seconds:p95_5m
+          expr: histogram_quantile(0.95, sum by (le) (rate(llm_time_to_first_token_seconds_bucket[5m])))
+
+    - name: llm-slo.alerts
+      rules:
+        - alert: LLMAvailabilityFastBurn
+          expr: |
+            llm:availability_errors:ratio_rate1h > (14.4 * {{ $availBudget }})
+            and
+            llm:availability_errors:ratio_rate5m > (14.4 * {{ $availBudget }})
+          for: 2m
+          labels: { severity: page, slo: availability }
+          annotations:
+            summary: "Inference errors are burning the 99.5% availability budget 14x too fast"
+            description: "More than 7.2% of requests failed over both the last hour and the last 5 minutes."
+            runbook_url: {{ $rb }}/llm-availability-burn.md
+        - alert: LLMAvailabilitySlowBurn
+          expr: |
+            llm:availability_errors:ratio_rate6h > (6 * {{ $availBudget }})
+            and
+            llm:availability_errors:ratio_rate30m > (6 * {{ $availBudget }})
+          for: 15m
+          labels: { severity: ticket, slo: availability }
+          annotations:
+            summary: "Inference errors are steadily eating the availability budget"
+            runbook_url: {{ $rb }}/llm-availability-burn.md
+        - alert: LLMLatencyFastBurn
+          expr: |
+            llm:ttft_slow:ratio_rate1h > (14.4 * {{ $latBudget }})
+            and
+            llm:ttft_slow:ratio_rate5m > (14.4 * {{ $latBudget }})
+          for: 2m
+          labels: { severity: page, slo: latency }
+          annotations:
+            summary: "Time-to-first-token is over {{ .Values.slo.ttftThresholdSeconds }}s for too many requests"
+            runbook_url: {{ $rb }}/llm-latency-burn.md
+        - alert: LLMLatencySlowBurn
+          expr: |
+            llm:ttft_slow:ratio_rate6h > (6 * {{ $latBudget }})
+            and
+            llm:ttft_slow:ratio_rate30m > (6 * {{ $latBudget }})
+          for: 15m
+          labels: { severity: ticket, slo: latency }
+          annotations:
+            summary: "Time-to-first-token is slowly degrading"
+            runbook_url: {{ $rb }}/llm-latency-burn.md
+        - alert: LLMInferenceApiDown
+          expr: sum(up{service="inference-api"}) == 0 or absent(up{service="inference-api"})
+          for: 2m
+          labels: { severity: page }
+          annotations:
+            summary: "No inference-api pod is reachable"
+            runbook_url: {{ $rb }}/llm-inference-api-down.md
+        - alert: LLMRequestBacklog
+          expr: sum(vllm:num_requests_waiting) > 20
+          for: 5m
+          labels: { severity: ticket }
+          annotations:
+            summary: "More than 20 requests are queued in vLLM; scaling may be stuck"
+            runbook_url: {{ $rb }}/llm-request-backlog.md

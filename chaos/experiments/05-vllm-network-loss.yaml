@@ -1,0 +1,23 @@
+# Drill 05-vllm-network-loss
+# Hypothesis: A full network partition of the model server returns 503/504 from inference-api; LLMAvailabilityFastBurn pages within about 3 minutes.
+apiVersion: litmuschaos.io/v1alpha1
+kind: ChaosEngine
+metadata:
+  name: drill-05-vllm-network-loss
+  namespace: llm
+spec:
+  engineState: active
+  chaosServiceAccount: litmus-admin
+  appinfo:
+    appns: llm
+    applabel: app.kubernetes.io/name=vllm
+    appkind: deployment
+  experiments:
+    - name: pod-network-loss
+      spec:
+        components:
+          env:
+            - { name: TOTAL_CHAOS_DURATION, value: "180" }
+            - { name: NETWORK_PACKET_LOSS_PERCENTAGE, value: "100" }
+            - { name: CONTAINER_RUNTIME, value: containerd }
+            - { name: SOCKET_PATH, value: /run/containerd/containerd.sock }
